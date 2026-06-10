@@ -2,20 +2,35 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Jurassic Jump</title>
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
-  body { background: #f7f7f7; display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100vh; font-family: monospace; }
-  canvas { border-bottom: 3px solid #535353; cursor: pointer; }
+  body { background: #f7f7f7; display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100vh; font-family: monospace; transition: background 0.8s; }
+  body.night { background: #1a1a2e; }
+  canvas { border-bottom: 3px solid #535353; cursor: pointer; display: block; }
   #scores { display: flex; gap: 20px; margin-bottom: 8px; font-size: 16px; color: #535353; font-weight: bold; letter-spacing: 2px; }
+  body.night #scores { color: #aaa; }
+  #level { font-size: 12px; color: #aaa; margin-bottom: 4px; letter-spacing: 2px; }
+  #mobile-controls { display: none; gap: 16px; margin-top: 12px; }
+  @media (max-width: 600px) { #mobile-controls { display: flex; } }
+  .btn { padding: 14px 32px; font-size: 18px; font-family: monospace; font-weight: bold; background: #535353; color: #fff; border: none; border-radius: 6px; cursor: pointer; user-select: none; active: background #333; }
+  .btn:active { background: #222; }
+  #flash { position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; pointer-events: none; opacity: 0; background: white; transition: opacity 0.1s; }
 </style>
 </head>
 <body>
+<div id="flash"></div>
+<div id="level">SPEED LV 1</div>
 <div id="scores">
   <span>HI <span id="hi">00000</span></span>
   <span><span id="sc">00000</span></span>
 </div>
 <canvas id="c" width="800" height="300"></canvas>
+<div id="mobile-controls">
+  <button class="btn" id="btn-jump">▲ JUMP</button>
+  <button class="btn" id="btn-duck">▼ DUCK</button>
+</div>
 <script>
 const canvas = document.getElementById('c');
 const ctx = canvas.getContext('2d');
@@ -23,54 +38,109 @@ const W = canvas.width, H = canvas.height;
 const GROUND = H - 50;
 const hiEl = document.getElementById('hi');
 const scEl = document.getElementById('sc');
+const lvlEl = document.getElementById('level');
+const flashEl = document.getElementById('flash');
 
 let hiScore = parseInt(localStorage.getItem('dinoHi') || '0');
 hiEl.textContent = String(hiScore).padStart(5, '0');
 
 const STATE = { IDLE: 0, PLAY: 1, DEAD: 2 };
-
-let state, dino, obstacles, score, speed, frameCount, spawnTimer, animFrame;
+let state, dino, obstacles, score, speed, frameCount, spawnTimer;
+let particles = [];
+let shakeX = 0, shakeY = 0;
+let nightMode = false;
+let lastMilestone = 0;
+let levelNum = 1;
+let duckHeld = false;
 
 function fmt(n) { return String(Math.floor(n)).padStart(5, '0'); }
 
+// ── Day/Night ─────────────────────────────────────────────────────────────────
+function setNight(on) {
+  nightMode = on;
+  document.body.classList.toggle('night', on);
+}
+
+// ── Flash effect ──────────────────────────────────────────────────────────────
+function triggerFlash(color = 'white') {
+  flashEl.style.background = color;
+  flashEl.style.opacity = '0.4';
+  setTimeout(() => flashEl.style.opacity = '0', 120);
+}
+
+// ── Screen shake ──────────────────────────────────────────────────────────────
+let shakeMag = 0;
+function triggerShake(mag) { shakeMag = mag; }
+function updateShake() {
+  if (shakeMag > 0) {
+    shakeX = (Math.random() - 0.5) * shakeMag;
+    shakeY = (Math.random() - 0.5) * shakeMag;
+    shakeMag *= 0.75;
+    if (shakeMag < 0.3) { shakeMag = 0; shakeX = 0; shakeY = 0; }
+  }
+}
+
+// ── Particles ─────────────────────────────────────────────────────────────────
+function spawnDust(x, y, count = 4) {
+  for (let i = 0; i < count; i++) {
+    particles.push({
+      x, y,
+      vx: (Math.random() - 0.5) * 3,
+      vy: -Math.random() * 2 - 0.5,
+      life: 1, size: Math.random() * 3 + 1
+    });
+  }
+}
+
+function updateParticles() {
+  particles.forEach(p => {
+    p.x += p.vx; p.y += p.vy;
+    p.vy += 0.1;
+    p.life -= 0.05;
+  });
+  particles = particles.filter(p => p.life > 0);
+}
+
+function drawParticles() {
+  particles.forEach(p => {
+    ctx.globalAlpha = p.life * 0.6;
+    ctx.fillStyle = nightMode ? '#aaa' : '#888';
+    ctx.fillRect(p.x, p.y, p.size, p.size);
+  });
+  ctx.globalAlpha = 1;
+}
+
+// ── Milestone banner ──────────────────────────────────────────────────────────
+let banner = { text: '', timer: 0 };
+function showBanner(text) { banner.text = text; banner.timer = 90; triggerFlash('#ffffaa'); }
+
 // ── Dino drawing ──────────────────────────────────────────────────────────────
 function drawDino(d) {
-  ctx.fillStyle = '#535353'; // Chrome dino gray color
+  ctx.fillStyle = '#535353';
   if (d.ducking) {
-    // ducked body
-    ctx.fillRect(d.x, d.y + 22, 44, 18);        // body
-    ctx.fillRect(d.x + 30, d.y + 14, 16, 12);   // head
-    // eye
+    ctx.fillRect(d.x, d.y + 22, 44, 18);
+    ctx.fillRect(d.x + 30, d.y + 14, 16, 12);
     ctx.fillStyle = '#f7f7f7';
-    ctx.fillRect(d.x + 44, d.y + 16, 4, 4);     // eye white
+    ctx.fillRect(d.x + 44, d.y + 16, 4, 4);
     ctx.fillStyle = '#535353';
-    ctx.fillRect(d.x + 45, d.y + 17, 2, 2);     // eye pupil
-    // mouth
+    ctx.fillRect(d.x + 45, d.y + 17, 2, 2);
     ctx.fillRect(d.x + 46, d.y + 22, 2, 2);
-    // legs
     const legOff = d.legFrame === 0 ? [0, 8] : [8, 0];
     ctx.fillRect(d.x + 8 + legOff[0], d.y + 38, 6, 8);
     ctx.fillRect(d.x + 20 + legOff[1], d.y + 38, 6, 8);
   } else {
-    // body
     ctx.fillRect(d.x + 4, d.y + 12, 36, 26);
-    // neck + head
     ctx.fillRect(d.x + 28, d.y, 20, 22);
-    // eye
     ctx.fillStyle = '#f7f7f7';
     ctx.fillRect(d.x + 40, d.y + 4, 5, 5);
     ctx.fillStyle = '#535353';
     ctx.fillRect(d.x + 41, d.y + 5, 3, 3);
-    // mouth
     ctx.fillStyle = '#f7f7f7';
     ctx.fillRect(d.x + 44, d.y + 14, 4, 3);
     ctx.fillStyle = '#535353';
-    // tiny arms
     ctx.fillRect(d.x + 36, d.y + 20, 4, 6);
-    // tail
     ctx.fillRect(d.x, d.y + 20, 10, 8);
     ctx.fillRect(d.x - 6, d.y + 18, 8, 6);
-    // legs
     const legOff = d.onGround ? (d.legFrame === 0 ? [0, 10] : [10, 0]) : [2, 2];
     ctx.fillRect(d.x + 10 + legOff[0], d.y + 36, 7, 12);
     ctx.fillRect(d.x + 22 + legOff[1], d.y + 36, 7, 12);
@@ -79,11 +149,9 @@ function drawDino(d) {
 
 // ── Cactus drawing ────────────────────────────────────────────────────────────
 function drawCactus(o) {
-  ctx.fillStyle = '#000000'; // Dramatic black cacti
+  ctx.fillStyle = nightMode ? '#888' : '#000000';
   const x = o.x, y = GROUND - o.h;
-  // main stem
   ctx.fillRect(x + o.w / 2 - 5, y, 10, o.h);
-  // arms
   if (o.arms === 1) {
     ctx.fillRect(x, y + 10, o.w / 2 - 5, 8);
     ctx.fillRect(x, y + 4, 8, 14);
@@ -93,44 +161,32 @@ function drawCactus(o) {
     ctx.fillRect(x + o.w / 2 + 5, y + 12, o.w / 2 - 5, 8);
     ctx.fillRect(x + o.w - 8, y + 6, 8, 16);
   }
-  // Add menacing spikes
-  ctx.fillStyle = '#FF0000'; // Red spikes for danger
+  ctx.fillStyle = '#FF0000';
   for (let i = 0; i < 3; i++) {
     ctx.fillRect(x + o.w / 2 - 3 + i * 2, y + i * 8, 2, 4);
     ctx.fillRect(x + o.w / 2 + 1 + i * 2, y + i * 8 + 4, 2, 4);
   }
 }
 
-// ── Bird (pterodactyl) drawing ────────────────────────────────────────────────
+// ── Bird drawing ──────────────────────────────────────────────────────────────
 function drawBird(o) {
-  ctx.fillStyle = '#000000'; // Menacing black pterodactyl
+  ctx.fillStyle = nightMode ? '#aaa' : '#000000';
   const x = o.x, y = o.y;
-  // body
   ctx.fillRect(x + 10, y + 6, 24, 12);
-  // beak
   ctx.fillRect(x + 34, y + 8, 10, 4);
-  // tail
   ctx.fillRect(x, y + 9, 12, 6);
-  // glowing red eyes
   ctx.fillStyle = '#FF0000';
   ctx.fillRect(x + 28, y + 7, 5, 5);
-  ctx.fillStyle = '#FFFF00'; // Yellow glow
+  ctx.fillStyle = '#FFFF00';
   ctx.fillRect(x + 29, y + 8, 3, 3);
-  // wings
   const wingUp = o.wingFrame === 0;
-  ctx.fillStyle = '#000000';
+  ctx.fillStyle = nightMode ? '#aaa' : '#000000';
   if (wingUp) {
     ctx.fillRect(x + 10, y - 8, 24, 8);
     ctx.fillRect(x + 6, y - 12, 12, 6);
-    // wing details
-    ctx.fillStyle = '#333333';
-    ctx.fillRect(x + 12, y - 6, 20, 2);
   } else {
     ctx.fillRect(x + 10, y + 18, 24, 8);
     ctx.fillRect(x + 6, y + 22, 12, 6);
-    // wing details
-    ctx.fillStyle = '#333333';
-    ctx.fillRect(x + 12, y + 20, 20, 2);
   }
 }
 
@@ -138,7 +194,6 @@ function drawBird(o) {
 function getBox(e) {
   if (e.type === 'cactus') return { x: e.x + 4, y: GROUND - e.h + 4, w: e.w - 8, h: e.h - 4 };
   if (e.type === 'bird')   return { x: e.x + 4, y: e.y + 4, w: 36, h: 16 };
-  // dino
   if (e.ducking) return { x: e.x + 4, y: GROUND - 24, w: 40, h: 22 };
   return { x: e.x + 4, y: e.y + 4, w: 38, h: 40 };
 }
@@ -155,9 +210,9 @@ const groundDots = Array.from({ length: 40 }, () => ({
 }));
 
 function drawGround() {
-  ctx.fillStyle = '#000000'; // Black ground line
+  ctx.fillStyle = nightMode ? '#555' : '#000000';
   ctx.fillRect(0, GROUND + 2, W, 2);
-  ctx.fillStyle = '#222222'; // Dark gray dots
+  ctx.fillStyle = nightMode ? '#555' : '#222222';
   groundDots.forEach(d => {
     const dx = ((d.x - groundX) % W + W) % W;
     ctx.beginPath();
@@ -166,10 +221,20 @@ function drawGround() {
   });
 }
 
-// ── Clouds ────────────────────────────────────────────────────────────────────
+// ── Clouds / Stars ────────────────────────────────────────────────────────────
 let clouds = Array.from({ length: 3 }, (_, i) => ({ x: 100 + i * 280, y: 60 + Math.random() * 60 }));
+const stars = Array.from({ length: 60 }, () => ({ x: Math.random() * W, y: Math.random() * (GROUND - 20), r: Math.random() * 1.5 + 0.5 }));
 
 function drawClouds() {
+  if (nightMode) {
+    ctx.fillStyle = 'rgba(255,255,255,0.7)';
+    stars.forEach(s => {
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+      ctx.fill();
+    });
+    return;
+  }
   ctx.fillStyle = '#ddd';
   clouds.forEach(c => {
     ctx.beginPath();
@@ -186,10 +251,15 @@ function init() {
   state = STATE.IDLE;
   dino = { x: 60, y: GROUND - 48, vy: 0, onGround: true, ducking: false, legFrame: 0, legTimer: 0 };
   obstacles = [];
+  particles = [];
   score = 0;
   speed = 6;
   frameCount = 0;
   spawnTimer = 60;
+  lastMilestone = 0;
+  levelNum = 1;
+  setNight(false);
+  lvlEl.textContent = 'SPEED LV 1';
 }
 
 // ── Update ────────────────────────────────────────────────────────────────────
@@ -198,14 +268,34 @@ function update() {
   score += speed / 60;
   speed = 6 + score / 200;
   scEl.textContent = fmt(score);
+  updateShake();
+  updateParticles();
+
+  // level indicator
+  const newLevel = Math.floor(score / 200) + 1;
+  if (newLevel !== levelNum) {
+    levelNum = newLevel;
+    lvlEl.textContent = `SPEED LV ${levelNum}`;
+    showBanner(`LEVEL ${levelNum}! 🦖`);
+  }
+
+  // day/night every 500 pts
+  const nightCycle = Math.floor(score / 500) % 2 === 1;
+  if (nightCycle !== nightMode) setNight(nightCycle);
+
+  // score milestones
+  const milestone = Math.floor(score / 100) * 100;
+  if (milestone > 0 && milestone !== lastMilestone) {
+    lastMilestone = milestone;
+    showBanner(`${milestone} PTS! 🎉`);
+  }
 
   // ground scroll
   groundX = (groundX + speed) % W;
-
-  // clouds
   clouds.forEach(c => { c.x -= speed * 0.3; if (c.x < -60) c.x = W + 60; });
 
   // dino physics
+  const wasOnGround = dino.onGround;
   if (!dino.onGround) {
     dino.vy += 0.7;
     dino.y += dino.vy;
@@ -213,9 +303,13 @@ function update() {
       dino.y = GROUND - (dino.ducking ? 26 : 48);
       dino.vy = 0;
       dino.onGround = true;
+      spawnDust(dino.x + 10, GROUND, 6); // land dust
     }
   }
-  // leg animation
+  // running dust
+  if (dino.onGround && frameCount % 8 === 0) {
+    spawnDust(dino.x + 10, GROUND + 2, 2);
+  }
   dino.legTimer++;
   if (dino.legTimer > Math.max(4, 10 - speed)) { dino.legFrame ^= 1; dino.legTimer = 0; }
 
@@ -241,7 +335,6 @@ function update() {
   });
   obstacles = obstacles.filter(o => o.x > -100);
 
-  // collision
   for (const o of obstacles) {
     if (hits(dino, o)) { die(); return; }
   }
@@ -249,18 +342,25 @@ function update() {
 
 function die() {
   state = STATE.DEAD;
+  triggerShake(10);
+  triggerFlash('#ff4444');
+  spawnDust(dino.x + 20, dino.y + 20, 16);
   if (score > hiScore) { hiScore = Math.floor(score); localStorage.setItem('dinoHi', hiScore); hiEl.textContent = fmt(hiScore); }
 }
 
 // ── Draw ──────────────────────────────────────────────────────────────────────
 function draw() {
-  ctx.clearRect(0, 0, W, H);
+  ctx.save();
+  ctx.translate(shakeX, shakeY);
+  ctx.clearRect(-10, -10, W + 20, H + 20);
   drawClouds();
   drawGround();
+  drawParticles();
   obstacles.forEach(o => o.type === 'cactus' ? drawCactus(o) : drawBird(o));
   drawDino(dino);
 
-  ctx.fillStyle = '#535353';
+  const txtColor = nightMode ? '#cccccc' : '#535353';
+  ctx.fillStyle = txtColor;
   ctx.font = 'bold 20px monospace';
   ctx.textAlign = 'center';
 
@@ -274,14 +374,27 @@ function draw() {
     ctx.font = '14px monospace';
     ctx.fillText('Press SPACE to Restart', W / 2, H / 2 + 10);
   }
+
+  // milestone banner
+  if (banner.timer > 0) {
+    const alpha = Math.min(1, banner.timer / 20);
+    ctx.globalAlpha = alpha;
+    ctx.font = 'bold 22px monospace';
+    ctx.fillStyle = nightMode ? '#FFD700' : '#e65c00';
+    ctx.fillText(banner.text, W / 2, 50);
+    ctx.globalAlpha = 1;
+    banner.timer--;
+  }
+
   ctx.textAlign = 'left';
+  ctx.restore();
 }
 
 // ── Loop ──────────────────────────────────────────────────────────────────────
 function loop() {
   if (state === STATE.PLAY) update();
   draw();
-  animFrame = requestAnimationFrame(loop);
+  requestAnimationFrame(loop);
 }
 
 // ── Input ─────────────────────────────────────────────────────────────────────
@@ -291,6 +404,18 @@ function jump() {
   dino.onGround = false;
   dino.ducking = false;
   dino.y = GROUND - 48;
+  spawnDust(dino.x + 10, GROUND, 5);
+}
+
+function startDuck() {
+  if (state !== STATE.PLAY) return;
+  if (dino.onGround) { dino.ducking = true; dino.y = GROUND - 26; }
+  else { dino.vy += 5; }
+}
+
+function stopDuck() {
+  dino.ducking = false;
+  if (dino.onGround) dino.y = GROUND - 48;
 }
 
 document.addEventListener('keydown', e => {
@@ -299,21 +424,24 @@ document.addEventListener('keydown', e => {
     if (state === STATE.IDLE || state === STATE.DEAD) { init(); state = STATE.PLAY; return; }
     if (state === STATE.PLAY) jump();
   }
-  if (e.code === 'ArrowDown' && state === STATE.PLAY) {
-    e.preventDefault();
-    if (dino.onGround) { dino.ducking = true; dino.y = GROUND - 26; }
-    else { dino.vy += 5; }
-  }
+  if (e.code === 'ArrowDown' && state === STATE.PLAY) { e.preventDefault(); startDuck(); }
 });
 
 document.addEventListener('keyup', e => {
-  if (e.code === 'ArrowDown') { dino.ducking = false; if (dino.onGround) dino.y = GROUND - 48; }
+  if (e.code === 'ArrowDown') stopDuck();
 });
 
 canvas.addEventListener('click', () => {
   if (state === STATE.IDLE || state === STATE.DEAD) { init(); state = STATE.PLAY; }
   else if (state === STATE.PLAY) jump();
 });
+
+// mobile buttons
+const btnJump = document.getElementById('btn-jump');
+const btnDuck = document.getElementById('btn-duck');
+btnJump.addEventListener('touchstart', e => { e.preventDefault(); if (state === STATE.IDLE || state === STATE.DEAD) { init(); state = STATE.PLAY; } else jump(); });
+btnDuck.addEventListener('touchstart', e => { e.preventDefault(); startDuck(); });
+btnDuck.addEventListener('touchend', e => { e.preventDefault(); stopDuck(); });
 
 // ── Start ─────────────────────────────────────────────────────────────────────
 init();
